@@ -5,7 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.core.refresh_tokens import hash_refresh_token, new_refresh_token
+from app.core.refresh_tokens import (
+    hash_refresh_token,
+    new_refresh_token,
+    refresh_cookie_settings,
+)
 from app.core.tokens import create_access_token
 from app.db.session import get_db
 from app.models.auth_session import AuthSession
@@ -112,14 +116,15 @@ def refresh(
         session_id=session_id,
         secret_key=secret_key,
     )
+    cookie_secure, cookie_samesite = refresh_cookie_settings()
     response.set_cookie(
         key="refresh_token",
         value=new_raw_token,
         max_age=max(1, int((expires_at - now).total_seconds())),
         path="/api/auth",
-        secure=environ.get("AUTH_COOKIE_SECURE", "1") != "0",
+        secure=cookie_secure,
         httponly=True,
-        samesite="lax",
+        samesite=cookie_samesite,
     )
     response.headers["Cache-Control"] = "no-store"
 

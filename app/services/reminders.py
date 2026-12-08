@@ -16,7 +16,7 @@ from app.services.email_template import (
     render_near_reminder_html,
     render_update_notification_html,
 )
-from app.services.mailer import send_email_message
+from app.services.mailer import send_email_message, smtp_configured
 
 VIETNAM_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 MAX_ATTEMPTS = 4
@@ -45,7 +45,10 @@ def _update_event_key(schedule: Schedule) -> str:
     return f"update:{schedule.id}:v{schedule.version}"
 
 
-def cancel_stale_schedule_deliveries(db: Session) -> int:
+def cancel_stale_schedule_deliveries(
+    db: Session, *, now_utc: datetime | None = None
+) -> int:
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     active_deliveries = db.scalars(
         select(EmailDelivery)
         .where(
@@ -65,6 +68,7 @@ def cancel_stale_schedule_deliveries(db: Session) -> int:
             is_stale = (
                 schedule is None
                 or schedule.cancelled_at_utc is not None
+                or schedule.starts_at_utc <= now
                 or delivery.event_key != _near_event_key(schedule)
             )
         else:
@@ -118,7 +122,7 @@ def enqueue_due_reminders(
     db: Session, *, now_utc: datetime | None = None
 ) -> list[EmailDelivery]:
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    cancel_stale_schedule_deliveries(db)
+    cancel_stale_schedule_deliveries(db, now_utc=now)
 
     created: list[EmailDelivery] = []
     vn_now = now.astimezone(VIETNAM_TZ)
@@ -391,22 +395,28 @@ def process_due_deliveries(
 ) -> list[EmailDelivery]:
     if batch_size <= 0:
         return []
+    if send_fn is send_email_message and not smtp_configured():
+        return []
 
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     processed: list[EmailDelivery] = []
     seen_ids: set[object] = set()
 
     for _ in range(batch_size):
+        current_now = (
+            now
+            if now_utc is not None
+            else max(now, datetime.now(timezone.utc))
+        )
         delivery = _claim_next_due_delivery(
             db,
-            now=now,
+            now=current_now,
             retry_delay=retry_delay,
             exclude_ids=seen_ids,
         )
         if delivery is None:
             break
         seen_ids.add(delivery.id)
-
         attempts = db.scalars(
             select(EmailAttempt)
             .where(EmailAttempt.delivery_id == delivery.id)
@@ -419,7 +429,7 @@ def process_due_deliveries(
 
         if delivery.status == "failed" and attempts:
             last_time = attempts[-1].finished_at_utc or attempts[-1].started_at_utc
-            if now < last_time + retry_delay:
+            if current_now < last_time + retry_delay:
                 if commit_each:
                     db.commit()
                 continue
@@ -434,6 +444,7 @@ def process_due_deliveries(
                 is_stale = (
                     schedule is None
                     or schedule.cancelled_at_utc is not None
+                    or schedule.starts_at_utc <= current_now
                     or delivery.event_key != _near_event_key(schedule)
                 )
             else:
@@ -463,7 +474,7 @@ def process_due_deliveries(
             delivery_id=delivery.id,
             attempt_number=attempt_number,
             status="sending",
-            started_at_utc=now,
+            started_at_utc=current_now,
         )
         delivery.status = "sending"
         db.add(attempt)
@@ -478,9 +489,9 @@ def process_due_deliveries(
                 html_body=html_body,
             )
             finished_at = (
-                now
+                current_now
                 if now_utc is not None
-                else max(now, datetime.now(timezone.utc))
+                else max(current_now, datetime.now(timezone.utc))
             )
             attempt.status = "success"
             attempt.finished_at_utc = finished_at
@@ -489,9 +500,9 @@ def process_due_deliveries(
             delivery.sent_at_utc = finished_at
         except Exception as exc:
             finished_at = (
-                now
+                current_now
                 if now_utc is not None
-                else max(now, datetime.now(timezone.utc))
+                else max(current_now, datetime.now(timezone.utc))
             )
             attempt.status = "failed"
             attempt.finished_at_utc = finished_at
