@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.core.refresh_tokens import hash_refresh_token
+from app.core.refresh_tokens import hash_refresh_token, refresh_cookie_settings
 from app.db.session import get_db
 from app.models.auth_session import AuthSession
 from app.models.refresh_token import RefreshToken
@@ -19,12 +19,13 @@ def logout(
     response: Response,
     db: Session = Depends(get_db),
 ) -> None:
+    cookie_secure, cookie_samesite = refresh_cookie_settings()
     response.delete_cookie(
         key="refresh_token",
         path="/api/auth",
-        secure=environ.get("AUTH_COOKIE_SECURE", "1") != "0",
+        secure=cookie_secure,
         httponly=True,
-        samesite="lax",
+        samesite=cookie_samesite,
     )
     response.headers["Cache-Control"] = "no-store"
 

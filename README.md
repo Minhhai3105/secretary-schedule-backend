@@ -1,75 +1,175 @@
 # Secretary Schedule Backend
 
-FastAPI + PostgreSQL backend for a multi-user schedule assistant. The database uses UUID primary keys and Alembic migrations.
+FastAPI + PostgreSQL backend for the **Secretary Schedule Assistant** — a multi-user scheduling API with UUID primary keys, optimistic concurrency control, AI-assisted schedule proposals (SSE streaming), and an automated email reminder worker. Paired with [Secretary Schedule Frontend](https://github.com/Minhhai3105/secretary-schedule-frontend).
 
-## Local setup
+## Features
 
-For a separate PostgreSQL database and FastAPI in Docker, see [Docker setup](docs/docker.md). This keeps the Python 3.14 / PostgreSQL 18 versions used below.
+- **Authentication & Session Security:** Argon2 password hashing, short-lived JWT access tokens, rotating HTTP-only refresh token cookies, session revocation, and token-based password reset via SMTP.
+- **Schedule Management & Optimistic Locking:** Full schedule CRUD with a monotonically increasing `version` column to prevent lost updates on concurrent edits.
+- **AI Schedule Assistant (SSE & Structured Outputs):** OpenAI-compatible `POST /v1/chat/completions` endpoint with strict JSON Schema output, server-side validation, persistent account-scoped chat history, and explicit confirm/cancel workflow for AI proposals.
+- **Email Reminders & Delivery Audit:** Configurable per-user reminder lead times, background polling worker (`scripts/reminder_worker.py`), and full delivery/attempt audit logs.
+- **Schema Migrations & Testing:** Reproducible PostgreSQL migrations via Alembic (`001` → `002` → `003`) and PostgreSQL-backed integration tests using disposable schemas.
 
-Use Python 3.14 and PostgreSQL 18. Install the pinned packages in `requirements.txt` in a virtual environment. Set `DATABASE_URL` to a PostgreSQL URL for a database owned by the application role; set `PGPASSFILE` if using a password file. Set a random `JWT_SECRET` of at least 32 characters. Never commit these values.
+## Tech Stack
 
-Copy `.env.example` to `.env` and replace the placeholders. The app reads environment variables; it does not load `.env` automatically. In a local shell, run `set -a; . ./.env; set +a` before the commands below. Keep `.env` untracked.
+| Layer | Technology |
+| --- | --- |
+| API Framework | FastAPI, Uvicorn, Pydantic v2 (Python 3.14) |
+| Database | PostgreSQL 18, SQLAlchemy 2, `psycopg` 3, Alembic |
+| Auth & Security | PyJWT, Argon2 (`pwdlib`), HTTP-only rotating refresh cookies |
+| AI Integration | Direct OpenAI-compatible Chat Completions (CLIProxyAPI) |
+| Email Worker | Python `smtplib` + background polling worker |
+| Containerization | Docker & Docker Compose (`compose.yaml`) |
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+  FE["Vue 3 Frontend (:5173)"] -->|"JWT + Refresh Cookie"| API["FastAPI App (:8000)"]
+  API --> PG["PostgreSQL 18"]
+  API -->|"POST /v1/chat/completions"| AI["CLIProxyAPI / LLM Provider"]
+  Worker["Reminder Worker (scripts/reminder_worker.py)"] --> PG
+  Worker -->|"SMTP"| Mail["SMTP Mail Server"]
+  API -->|"Password Reset Email"| Mail
+```
+
+## Project Structure
+
+```text
+secretary-schedule-backend/
+├── app/
+│   ├── api/            # Route handlers (auth, schedules, chat, chat_completions, reminders, audit)
+│   ├── core/           # JWT, refresh tokens, password hashing, reset tokens
+│   ├── db/             # SQLAlchemy engine, session dependency, Base
+│   ├── models/         # ORM models (users, schedules, chat_messages, chat_proposals, reminders, email audit)
+│   ├── schemas/        # Pydantic request/response schemas & JSON Schema chat contract
+│   └── services/       # Chat AI client, SSE streaming, mailer, reminder processing
+├── docker/
+│   └── init-db.sql     # PostgreSQL role/database bootstrap
+├── docs/               # Docker guide, API status, chat-completions contract, SSE verification
+├── migrations/         # Alembic migrations (001_initial_schema → 002_related_person_me → 003_chat_messages)
+├── scripts/
+│   ├── reminder_worker.py  # One-shot or continuous email reminder worker
+│   └── verify_sse.py       # Real-HTTP SSE streaming verification probe
+├── tests/              # PostgreSQL-backed integration & migration test suite
+├── Dockerfile
+└── compose.yaml
+```
+
+## API Overview
+
+Interactive Swagger documentation is available at `/docs` and health status at `/health`.
+
+| Area | Key Endpoints |
+| --- | --- |
+| Auth & Account | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout`, `GET /api/me` |
+| Password Reset | `POST /api/auth/forgot-password`, `POST /api/auth/reset-password` |
+| Schedules | `GET/POST /api/schedules`, `GET/PUT/DELETE /api/schedules/{id}` (version-checked) |
+| AI Chat & Proposals | `POST /v1/chat/completions` (SSE), `GET/POST /api/chat/messages`, `POST /api/chat/proposals/{id}/confirm`, `.../cancel` |
+| Reminders & Audit | `GET/PUT/PATCH /api/reminder-settings`, `GET /api/email-deliveries` |
+
+See [docs/backend_status.md](docs/backend_status.md) for the complete API status and known limits.
+
+## Quick Start
+
+### Option A: Docker Compose (Recommended)
+
+See [docs/docker.md](docs/docker.md) for running PostgreSQL 18 and FastAPI together in Docker.
+
+### Option B: Local Setup (Python 3.14 + PostgreSQL 18)
+
+1. Copy `.env.example` to `.env` and fill in your local PostgreSQL URL, a random `JWT_SECRET` (at least 32 characters), and optional AI/SMTP settings. Never commit `.env`.
+2. Export `.env` into your shell (the app reads OS environment variables directly) and start the server:
 
 ```sh
 python3.14 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements.txt
+
+set -a; . ./.env; set +a
 ./.venv/bin/python -m alembic upgrade head
 ./.venv/bin/python -m uvicorn app.main:app --reload
 ```
 
-The last command is for local HTTP only. Keep `AUTH_COOKIE_SECURE=1` with HTTPS in deployment. Open `/docs` for OpenAPI and `/health` for the health check.
+> **Deployment note:** Keep `AUTH_COOKIE_SECURE=1` behind HTTPS in production. Set `AUTH_COOKIE_SECURE=0` only for local HTTP development.
 
-Run the PostgreSQL-backed flow tests with `DATABASE_URL` set (and `PGPASSFILE` if your PostgreSQL setup uses a password file):
+## Email Reminder Worker
 
-```sh
-./.venv/bin/python -m unittest discover -s tests -v
-./.venv/bin/python -m unittest tests.test_schedules -v
-./.venv/bin/python -m unittest tests.test_chat_proposals -v
-./.venv/bin/python -m unittest tests.test_reminders -v
-./.venv/bin/python -m unittest tests.test_password_reset -v
-./.venv/bin/python -m unittest tests.test_chat_history -v
-./.venv/bin/python -m unittest tests.test_chat_completions -v
-./.venv/bin/python -m unittest tests.test_migrations -v
-```
-
-Run the email reminder worker once or continuously:
+Run once (manual check or external cron) or continuously alongside FastAPI:
 
 ```sh
 ./.venv/bin/python -m scripts.reminder_worker --once
 ./.venv/bin/python -m scripts.reminder_worker --interval 30
 ```
 
-Run one continuous worker process alongside FastAPI in deployment; `--interval 30` polls every 30 seconds. `--once` is for a manual check or an external scheduler such as cron, not a test-only mode. The current worker does not coordinate multiple concurrent instances.
+> The current worker runs as a single continuous process (`--interval 30` polls every 30 seconds) and does not coordinate multiple concurrent worker instances.
 
-You can also run one case by its full name, for example `./.venv/bin/python -m unittest tests.test_schedules.ScheduleTests.test_stale_version_cannot_update_schedule -v`.
+## Database Migrations
 
-The five pre-merge development migrations were consolidated into `001_initial_schema.py`. A fresh database uses `alembic upgrade head`. An existing development database at the former revision must have its schema checked before its revision marker is changed to `001`; this does not recreate application tables. When adding later migrations, use the current head as `down_revision`. Numbered filenames alone do not prevent conflicts when two branches create migrations in parallel.
+The Alembic migration chain is `001_initial_schema.py` → `002_related_person_me.py` → `003_chat_messages.py` (single head `003`):
 
-The migration chain is `001_initial_schema.py` → `002_related_person_me.py` → `003_chat_messages.py`, with a single head `003`. Earlier branches accidentally gave both later migrations the revision `002`. Revision `003` supports both known legacy states: it creates the chat table when absent, or preserves existing chat messages and applies the `Me` default if the former chat migration already ran as `002`. A database already at `003` needs no revision change. Run `alembic upgrade head`; do not reset the database or blindly stamp a different revision to fix this mismatch. Uvicorn startup and `/health` do not run migrations or verify the database schema. Migration tests use disposable PostgreSQL schemas and require permission to create and drop those test schemas.
+- Fresh databases: run `alembic upgrade head`.
+- Legacy development databases that previously had duplicate `002` revisions: revision `003` handles both legacy states safely without resetting data—simply run `alembic upgrade head`.
+- Uvicorn startup and `/health` do not automatically execute migrations.
 
-Migration `003_chat_messages.py` adds account-scoped chat history. `GET /api/chat/messages?limit=20&cursor=<message UUID>` returns newest messages first, at most 50 per page, and a `next_cursor` for older messages. `POST /api/chat/messages` now loads the five most recent turns from PostgreSQL as AI context. The legacy request `history` field remains accepted for older clients but is ignored. `PATCH /api/reminder-settings` updates only supplied settings; the existing full-replacement `PUT` remains available.
+## Testing
 
-## External services
+Ensure `DATABASE_URL` points to a PostgreSQL database where the application role can create and drop temporary test schemas:
 
-The web chat uses authenticated `POST /v1/chat/completions` with `messages`, a fixed structured response schema, and the standard `choices[].message.content` envelope. See [chat-completions.md](docs/chat-completions.md) for the supported subset, example requests, error handling, and frontend schema snapshot.
+```sh
+# Full test suite
+./.venv/bin/python -m unittest discover -s tests -v
 
-For a real-HTTP, gated A/B streaming check and a separate live-provider measurement, see [sse-verification.md](docs/sse-verification.md). These probes use temporary schemas and synthetic data, and include a negative control that detects intentional upstream buffering.
+# Individual test modules
+./.venv/bin/python -m unittest tests.test_schedules -v
+./.venv/bin/python -m unittest tests.test_chat_proposals -v
+./.venv/bin/python -m unittest tests.test_reminders -v
+./.venv/bin/python -m unittest tests.test_reminder_schedule_changes -v
+./.venv/bin/python -m unittest tests.test_reminder_concurrency -v
+./.venv/bin/python -m unittest tests.test_mailer -v
+./.venv/bin/python -m unittest tests.test_password_reset -v
+./.venv/bin/python -m unittest tests.test_chat_history -v
+./.venv/bin/python -m unittest tests.test_chat_completions -v
+./.venv/bin/python -m unittest tests.test_migrations -v
+```
 
-- Chat: FastAPI calls CLIProxyAPI directly at `AI_BASE_URL` (default `http://127.0.0.1:8317/v1`) using `AI_API_KEY` (the CLIProxyAPI client key), `AI_MODEL` (default `gemini-3.8-flash-high`), and `AI_TIMEOUT_SECONDS` (default 120). LiteLLM is not required. Start and authenticate CLIProxyAPI separately, select a model available from its `/v1/models` endpoint, and keep its client key on the backend. The backend sends a strict JSON Schema through the OpenAI-compatible Chat Completions API, validates the response, and requires proposal confirmation before changing schedules. Model/schema support must be verified for the configured provider; protocol compatibility alone does not guarantee every structured-output feature. If the key is empty, chat returns 503 while the other APIs remain available. In deployment, the configured URL must be reachable from FastAPI; localhost refers to the machine or container running FastAPI, not the developer's computer.
-- Password reset & reminders: set `SMTP_HOST`, `SMTP_USERNAME`, and `SMTP_PASSWORD`; optional `SMTP_PORT` (default 465), `SMTP_FROM`, and `SMTP_TIMEOUT_SECONDS` (default 30). Password reset also needs `APP_FRONTEND_URL`, an HTTP(S) frontend base URL used only to build the link in the email. The backend does not call the frontend. The reset endpoint returns 503 when its required configuration is missing or the frontend URL is invalid.
-- Frontend: set `CORS_ORIGINS` to a comma-separated list of exact frontend origins. Local Vite defaults are `http://localhost:5173,http://127.0.0.1:5173`.
+Run a single test case by dotted path, e.g.:
 
-See [backend_status.md](docs/backend_status.md) for the implemented API and known limits.
+```sh
+./.venv/bin/python -m unittest tests.test_schedules.ScheduleTests.test_stale_version_cannot_update_schedule -v
+```
 
-## Troubleshooting chat 502 on another machine
+## External Services Configuration
 
-Pulling code does not replace an existing `.env`. For the direct CLIProxyAPI setup, check `AI_BASE_URL=http://127.0.0.1:8317/v1`, `AI_MODEL=gemini-3.8-flash-high` (or a model listed by that server), and `AI_API_KEY` equal to that CLIProxyAPI server's client key. A previous LiteLLM URL on port 4000, its `secretary-schedule` alias, or its master key must be replaced for this setup. `127.0.0.1` refers to the machine/container running FastAPI, so CLIProxyAPI must be running there or the URL must point to a reachable server. Re-load `.env` and restart FastAPI after editing it.
+- **AI Chat (`CLIProxyAPI`):** Set `AI_BASE_URL` (default `http://127.0.0.1:8317/v1`), `AI_API_KEY`, `AI_MODEL` (default `gemini-3.8-flash-high`), and `AI_TIMEOUT_SECONDS` (default `120`). If `AI_API_KEY` is empty, chat returns `503` while all other APIs continue working. See [docs/chat-completions.md](docs/chat-completions.md) and [docs/sse-verification.md](docs/sse-verification.md).
+- **SMTP (Password Reset & Reminders):** Set `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` (optional `SMTP_PORT=465`, `SMTP_FROM`, `SMTP_TIMEOUT_SECONDS=30`), plus `APP_FRONTEND_URL` for reset links.
+- **CORS:** Set `CORS_ORIGINS` to a comma-separated list of exact frontend origins (e.g. `http://localhost:5173,http://127.0.0.1:5173`).
 
-With the environment loaded, check the provider connection without printing the key:
+### Troubleshooting Chat `502` Errors
+
+Verify upstream connectivity with `.env` loaded (without printing secrets):
 
 ```sh
 curl --max-time 10 -sS -o /dev/null -w 'HTTP %{http_code}\n' \
   -H "Authorization: Bearer $AI_API_KEY" "$AI_BASE_URL/models"
 ```
 
-HTTP 200 verifies authentication to the model-list endpoint only; an actual chat request is still required to verify model availability and schema support. Connection failure means the server address/service is unavailable; HTTP 401/403 means authentication/access must be checked; HTTP 404 means the base URL/path must be checked. Provider quota/model errors may occur only on chat requests. FastAPI logs the upstream HTTP status or connection/response error class for chat failures, without logging credentials, message content, or provider error bodies. Share those diagnostic lines, not the `.env` or API key, when reporting a failure.
+- `HTTP 200`: Provider auth succeeded (test an actual chat request to verify model + JSON Schema support).
+- `HTTP 401/403`: Check `AI_API_KEY`.
+- `HTTP 404` / connection failure: Check `AI_BASE_URL` (remember `127.0.0.1` refers to the host/container running FastAPI).
+
+## Cloud Deployment (Neon + Render + Vercel)
+
+This repository includes a production-ready `Dockerfile` (auto-runs `alembic upgrade head`, honors `$PORT`) and a `render.yaml` Blueprint for free-tier cloud deployment:
+
+1. **PostgreSQL (Neon):** Create a free Neon project and copy its pooled `DATABASE_URL` (`postgresql://...` is automatically normalized to `postgresql+psycopg://` with `pool_pre_ping=True`).
+2. **Backend (Render):** Create a new **Blueprint** or **Web Service (Docker)** connected to this repo and configure:
+   - `DATABASE_URL` = Neon connection string
+   - `JWT_SECRET` = random 32+ char secret (auto-generated by `render.yaml`)
+   - `AUTH_COOKIE_SECURE=1` and `AUTH_COOKIE_SAMESITE=none` (required for cross-site HTTPS refresh cookies between Vercel and Render)
+   - `CORS_ORIGINS` & `APP_FRONTEND_URL` = your Vercel URL (e.g. `https://secretary-schedule.vercel.app`)
+   - Optional: `SMTP_*` (reminders & password reset) and `AI_BASE_URL` / `AI_API_KEY` (AI chat)
+3. **Frontend (Vercel):** Deploy `secretary-schedule-frontend` with `VITE_API_BASE_URL` set to your Render URL (`https://<service>.onrender.com`).
+
+## Related Repository
+
+- Web Client: [Minhhai3105/secretary-schedule-frontend](https://github.com/Minhhai3105/secretary-schedule-frontend)

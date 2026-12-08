@@ -39,6 +39,15 @@ target_metadata = Base.metadata
 # ... etc.
 
 
+def _resolve_database_url() -> str:
+    url = environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or ""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode.
 
@@ -51,7 +60,7 @@ def run_migrations_offline() -> None:
     script output.
 
     """
-    url = environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
+    url = _resolve_database_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -70,7 +79,7 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
-    url = environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
+    url = _resolve_database_url()
     connectable = create_engine(url, poolclass=pool.NullPool)
 
     with connectable.connect() as connection:
