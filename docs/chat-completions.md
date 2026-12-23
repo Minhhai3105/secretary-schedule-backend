@@ -53,7 +53,7 @@ The canonical schema is generated from typed response models. When it changes, r
 python -c 'import json; from app.schemas.chat_completion import COMPLETION_RESPONSE_FORMAT; print(json.dumps(COMPLETION_RESPONSE_FORMAT, indent=2))'
 ```
 
-The browser still calls the backend only. The backend independently requests its internal strict schedule-intent schema from CLIProxyAPI, validates ownership and business rules, saves an exchange/proposal, and serializes the result using the public completion schema.
+The browser still calls the backend only. The backend independently requests its internal strict schedule-intent schema from the configured AI provider (by default Google's official Gemini OpenAI-compatible API at `https://generativelanguage.googleapis.com/v1beta/openai` with `gemini-2.5-flash`), validates ownership and business rules, saves an exchange/proposal, and serializes the result using the public completion schema.
 
 ## SSE streaming
 

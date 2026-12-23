@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.rate_limit import limit_by_ip
 from app.core.refresh_tokens import (
     hash_refresh_token,
     new_refresh_token,
@@ -22,7 +23,13 @@ SESSION_TTL = timedelta(days=30)
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
 
-@router.post("/login", response_model=LoginResponse)
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    dependencies=[
+        Depends(limit_by_ip("auth_login", "RATE_LIMIT_AUTH_PER_MINUTE", 20))
+    ],
+)
 def login(
     payload: LoginRequest,
     response: Response,

@@ -3,7 +3,7 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,11 @@ from app.schemas.schedule import (
     ScheduleListResponse,
     ScheduleResponse,
     ScheduleUpdate,
+)
+from app.services.ics import (
+    render_schedule_ics,
+    render_schedules_ics,
+    safe_ics_filename,
 )
 
 router = APIRouter(prefix="/api/schedules", tags=["Schedules"])
@@ -242,6 +247,58 @@ def check_schedule_conflicts(
     )
 
 
+@router.get("/export.ics")
+def export_schedules_ics(
+    from_date: date = Query(alias="from"),
+    to_date: date = Query(alias="to"),
+    related_person: str | None = Query(default=None, max_length=255),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    if to_date < from_date:
+        raise HTTPException(status_code=422, detail="'to' must be on or after 'from'")
+
+    start_utc = datetime.combine(
+        from_date, time.min, tzinfo=VIETNAM_TZ
+    ).astimezone(timezone.utc)
+    end_utc = datetime.combine(
+        to_date + timedelta(days=1), time.min, tzinfo=VIETNAM_TZ
+    ).astimezone(timezone.utc)
+
+    statement = select(Schedule).where(
+        Schedule.user_id == user.id,
+        Schedule.cancelled_at_utc.is_(None),
+        Schedule.starts_at_utc >= start_utc,
+        Schedule.starts_at_utc < end_utc,
+    )
+    if related_person and related_person.strip():
+        person = related_person.strip()
+        if person in {"Me", "Tôi"}:
+            statement = statement.where(Schedule.related_person.in_(("Me", "Tôi")))
+        else:
+            statement = statement.where(Schedule.related_person == person)
+
+    schedules = db.scalars(
+        statement.order_by(Schedule.starts_at_utc, Schedule.id)
+    ).all()
+    ics_body = render_schedules_ics(
+        schedules,
+        calendar_name=f"Secretary Schedule ({from_date.isoformat()} to {to_date.isoformat()})",
+    )
+    filename = safe_ics_filename(
+        f"schedules-{from_date.isoformat()}-to-{to_date.isoformat()}",
+        fallback="schedules",
+    )
+    return Response(
+        content=ics_body,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.get("/{schedule_id}", response_model=ScheduleResponse)
 def get_schedule(
     schedule_id: UUID,
@@ -249,6 +306,25 @@ def get_schedule(
     db: Session = Depends(get_db),
 ) -> Schedule:
     return owned_schedule(db, user.id, schedule_id)
+
+
+@router.get("/{schedule_id}/ics")
+def export_single_schedule_ics(
+    schedule_id: UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    schedule = owned_schedule(db, user.id, schedule_id)
+    ics_body = render_schedule_ics(schedule)
+    filename = safe_ics_filename(schedule.title, fallback="schedule")
+    return Response(
+        content=ics_body,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.patch("/{schedule_id}", response_model=ScheduleResponse)

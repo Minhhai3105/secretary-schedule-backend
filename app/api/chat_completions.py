@@ -14,6 +14,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from app.api.chat import chat_message, stream_chat_message
 from app.core.auth import get_current_user
+from app.core.rate_limit import limit_by_user
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.chat import ChatMessageRequest
@@ -21,6 +22,7 @@ from app.schemas.chat_completion import (
     ASSISTANT_MODEL, COMPLETION_RESPONSE_FORMAT, ChatCompletionRequest,
     ChatCompletionResponse, CompletionAssistantMessage, CompletionChoice, CompletionContent,
 )
+from app.services.chat_ai import get_ai_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +48,16 @@ class CompletionRoute(APIRoute):
                     "type": "invalid_request_error", "param": None, "code": "invalid_request",
                 }})
             except HTTPException as exc:
+                error_type = (
+                    "rate_limit_error"
+                    if exc.status_code == 429
+                    else "invalid_request_error"
+                    if exc.status_code < 500
+                    else "server_error"
+                )
                 return JSONResponse(status_code=exc.status_code, headers=exc.headers, content={"error": {
                     "message": str(exc.detail),
-                    "type": "invalid_request_error" if exc.status_code < 500 else "server_error",
+                    "type": error_type,
                     "param": None, "code": str(exc.status_code),
                 }})
             except Exception as exc:
@@ -71,9 +80,14 @@ def list_models(user: User = Depends(get_current_user)) -> dict:
     }]}
 
 
-@router.post("/chat/completions", response_model=ChatCompletionResponse, responses={
-    200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},
-})
+@router.post(
+    "/chat/completions",
+    response_model=ChatCompletionResponse,
+    responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
+    dependencies=[
+        Depends(limit_by_user("chat_completions", "RATE_LIMIT_CHAT_PER_MINUTE", 30))
+    ],
+)
 def create_chat_completion(
     payload: ChatCompletionRequest,
     request: Request,
@@ -88,7 +102,7 @@ def create_chat_completion(
     ):
         raise HTTPException(status_code=400, detail="Only the schedule assistant response schema is supported")
     if payload.stream:
-        if not environ.get("AI_API_KEY"):
+        if not get_ai_api_key():
             raise HTTPException(status_code=503, detail="Chat AI is not configured")
         return _stream_completion(payload, request, user, db)
     response = chat_message(ChatMessageRequest(message=payload.messages[0].content), user, db)

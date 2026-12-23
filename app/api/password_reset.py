@@ -8,6 +8,7 @@ from app.core.password_reset_tokens import (
     hash_password_reset_token,
     new_password_reset_token,
 )
+from app.core.rate_limit import limit_by_ip
 from app.core.security import hash_password
 from app.db.session import get_db
 from app.models.auth_session import AuthSession
@@ -33,6 +34,9 @@ GENERIC_MESSAGE = "If this email is registered, a reset link will be sent."
     "/forgot-password",
     response_model=GenericMessage,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[
+        Depends(limit_by_ip("auth_forgot_password", "RATE_LIMIT_RESET_PER_MINUTE", 10))
+    ],
 )
 def forgot_password(
     payload: ForgotPasswordRequest,
@@ -68,7 +72,13 @@ def forgot_password(
     return GenericMessage(message=GENERIC_MESSAGE)
 
 
-@router.post("/reset-password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post(
+    "/reset-password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[
+        Depends(limit_by_ip("auth_reset_password", "RATE_LIMIT_RESET_PER_MINUTE", 10))
+    ],
+)
 def reset_password(
     payload: ResetPasswordRequest,
     db: Session = Depends(get_db),

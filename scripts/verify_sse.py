@@ -48,8 +48,8 @@ def main():
     frontend = args.frontend.resolve()
     if not (frontend / 'scripts/verify-sse.mjs').is_file():
         parser.error('The frontend checkout must contain scripts/verify-sse.mjs and installed dependencies')
-    actual_url = os.environ.get('AI_BASE_URL', 'http://127.0.0.1:8317/v1')
-    actual_key = os.environ.get('AI_API_KEY', '')
+    actual_url = (os.environ.get('AI_BASE_URL') or 'https://generativelanguage.googleapis.com/v1beta/openai').strip()
+    actual_key = (os.environ.get('AI_API_KEY') or os.environ.get('GEMINI_API_KEY') or '').strip()
     admin = create_engine(os.environ['DATABASE_URL'])
     schema = 'sse_verify_' + uuid4().hex
     with admin.begin() as connection:
@@ -262,7 +262,7 @@ def main():
         report = {'backend_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                   'frontend_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=frontend, text=True).strip(),
                   'mode': args.mode, 'negative_control': args.negative_control,
-                  'model': os.environ.get('AI_MODEL', 'gemini-3.8-flash-high'),
+                  'model': os.environ.get('AI_MODEL') or 'gemini-2.5-flash',
                   'upstream_timeout_seconds': os.environ.get('AI_TIMEOUT_SECONDS', '120'),
                   'controlled_causal_order_pass': causal_order, 'negative_control_pass': negative_pass,
                   'results': state['results'], 'events': events}
