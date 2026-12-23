@@ -2,7 +2,9 @@
 
 This is a local development/demo setup for Docker Desktop on macOS. It starts
 FastAPI and a separate PostgreSQL 18 database. It does not import the database
-installed on the Mac. CLIProxyAPI and the frontend run separately.
+installed on the Mac. AI requests default to the official Google Gemini
+OpenAI-compatible API (`https://generativelanguage.googleapis.com/v1beta/openai`,
+model `gemini-2.5-flash`), and custom proxies remain supported via `AI_BASE_URL`.
 
 ## First start
 
@@ -19,9 +21,10 @@ and `JWT_SECRET` (at least 32 characters). Never commit the filled file:
 python3 -c 'import secrets; print(secrets.token_hex(32))'
 ```
 
-Set `AI_API_KEY` to your CLIProxyAPI client key and `AI_MODEL` to a model that
-your proxy actually lists. An empty AI key leaves the other APIs usable but
-chat returns 503. SMTP settings are optional until testing email features.
+Set `AI_API_KEY` (or `GEMINI_API_KEY`) to your Google AI Studio Gemini API key
+(default `AI_MODEL=gemini-2.5-flash`). An empty AI key leaves the other APIs
+usable but chat returns 503. SMTP settings are optional until testing email
+features.
 
 ```sh
 docker compose config --quiet
@@ -49,11 +52,13 @@ used. Passwords are supplied separately, so URL encoding is unnecessary.
 If port 8000 is occupied, set `API_PORT=8001` and use port 8001 in the browser
 and frontend API configuration. Do not stop unrelated containers to free it.
 
-## Check CLIProxyAPI from the container
+## Check AI provider connectivity from the container
 
-Start/authenticate CLIProxyAPI separately on the Mac. `127.0.0.1` inside the
-container refers to the container, so use
-`AI_BASE_URL=http://host.docker.internal:8317/v1` on Docker Desktop.
+By default `AI_BASE_URL` points to Google's official OpenAI-compatible Gemini
+endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`). If you
+run a local OpenAI-compatible proxy on the host instead, note that `127.0.0.1`
+inside the container refers to the container itself, so use
+`http://host.docker.internal:<port>/v1` on Docker Desktop.
 
 ```sh
 docker compose exec -T api python - <<'PY'

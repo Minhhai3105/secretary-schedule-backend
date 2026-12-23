@@ -200,7 +200,7 @@ class ChatCompletionTests(DatabaseCase):
         self.assertEqual(self.db.query(ChatMessage).filter_by(user_id=self.user.id).count(), 0)
 
     def test_stream_preflight_errors_return_http_errors_before_sse(self):
-        with patch.dict("os.environ", {"AI_API_KEY": ""}):
+        with patch.dict("os.environ", {"AI_API_KEY": "", "GEMINI_API_KEY": ""}):
             status, body = self.request(self.payload(stream=True))
         self.assertEqual(status, 503)
         self.assertIn("error", body)

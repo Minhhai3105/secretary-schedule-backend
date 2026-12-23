@@ -18,11 +18,17 @@ services:
       - key: APP_FRONTEND_URL
         sync: false
       - key: AI_BASE_URL
-        value: ""
+        value: "https://generativelanguage.googleapis.com/v1beta/openai"
       - key: AI_API_KEY
         sync: false
       - key: AI_MODEL
-        value: "gemini-3.8-flash-high"
+        value: "gemini-2.5-flash"
+      - key: EMBEDDED_REMINDER_WORKER
+        value: "1"
+      - key: REMINDER_WORKER_INTERVAL_SECONDS
+        value: "60"
+      - key: REMINDER_CRON_SECRET
+        generateValue: true
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

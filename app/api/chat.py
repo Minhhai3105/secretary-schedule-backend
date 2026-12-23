@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.schedules import owned_schedule
 from app.core.auth import get_current_user
+from app.core.rate_limit import limit_by_user
 from app.db.session import get_db
 from app.models.chat_message import ChatMessage
 from app.models.chat_proposal import ChatProposal
@@ -137,7 +138,13 @@ def list_chat_messages(
     )
 
 
-@router.post("/messages", response_model=ChatMessageResponse)
+@router.post(
+    "/messages",
+    response_model=ChatMessageResponse,
+    dependencies=[
+        Depends(limit_by_user("chat_messages", "RATE_LIMIT_CHAT_PER_MINUTE", 30))
+    ],
+)
 def chat_message(
     payload: ChatMessageRequest,
     user: User = Depends(get_current_user),

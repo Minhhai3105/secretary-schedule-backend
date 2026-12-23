@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from os import environ
 from uuid import UUID
@@ -16,6 +17,12 @@ from app.models.user import User
 bearer = HTTPBearer(auto_error=False)
 
 
+@dataclass(frozen=True)
+class AuthContext:
+    user: User
+    session: AuthSession
+
+
 def unauthorized() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -24,10 +31,10 @@ def unauthorized() -> HTTPException:
     )
 
 
-def get_current_user(
+def get_current_auth_context(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
-) -> User:
+) -> AuthContext:
     if credentials is None:
         raise unauthorized()
 
@@ -63,4 +70,10 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None:
         raise unauthorized()
-    return user
+    return AuthContext(user=user, session=auth_session)
+
+
+def get_current_user(
+    auth: AuthContext = Depends(get_current_auth_context),
+) -> User:
+    return auth.user
